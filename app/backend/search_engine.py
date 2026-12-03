@@ -1067,9 +1067,10 @@ class MistralSearchEngine(VisualSearchEngine):
         self.tokenizer = None
 
     def _download_index_from_hf(self, hf_hub_download, hf_repo, hf_token):
+        # The Mistral index may sit in another account's repo, read with its own token.
         self.index_file = self.hnsw_file = hf_hub_download(
             repo_id=os.environ.get("MISTRAL_INDEX_REPO", hf_repo), filename=self.index_filename,
-            repo_type="dataset", token=hf_token, local_dir=self.data_dir,
+            repo_type="dataset", token=os.environ.get("MISTRAL_HF_TOKEN", hf_token), local_dir=self.data_dir,
         )
         print(f"  ✓ {self.index_filename}")
 
