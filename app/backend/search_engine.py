@@ -9,6 +9,20 @@ from transformers import CLIPProcessor, CLIPModel
 from app.backend.facets import PERIODS, TECHNIQUES
 
 class VisualSearchEngine:
+    """Search engine for one image model (OpenAI CLIP here; MistralSearchEngine below).
+
+    Several engines can run side by side: the first one loads the metadata, the denylist
+    and the filters, the others share them (load(shared=first)). Each has its own model,
+    FAISS index, corpus mean and result cache. The faiss_ids are the same in every index.
+    """
+    name = "clip"
+    # Similarity thresholds, calibrated on CLIP's scores (each model has its own scale).
+    DUP_THRESHOLD = 0.91      # same artwork in two reproductions (merged in the results)
+    COPY_THRESHOLD = 0.97     # exact copy (never counted against a cluster's size cap)
+    PURIFY = 0.4              # share of the corpus mean removed in "purified" mode
+    NEG_ALPHA = 0.35          # strength of a negative image, "directed" mode
+    NEG_BETA = 0.4            # strength of a negative image, "penalty" mode
+
     def __init__(self, data_dir="data", model_id="openai/clip-vit-base-patch32"):
         self.data_dir = data_dir
         self.index_file = os.path.join(data_dir, "faiss.index")
@@ -44,7 +58,7 @@ class VisualSearchEngine:
         self._pool_cache_max = 10     # keep last N unique queries
 
 
-    def _download_from_hf(self):
+    def _download_from_hf(self, metadata=True):
         """Download FAISS index and metadata from HuggingFace Hub (production mode)."""
         from huggingface_hub import hf_hub_download
         hf_repo = os.environ.get("HF_INDEX_REPO")
@@ -56,11 +70,9 @@ class VisualSearchEngine:
         print(f"Downloading index from HuggingFace Hub: {hf_repo} ...")
         os.makedirs(self.data_dir, exist_ok=True)
 
-        self.index_file = hf_hub_download(
-            repo_id=hf_repo, filename="faiss.index",
-            repo_type="dataset", token=hf_token, local_dir=self.data_dir,
-        )
-        print("  ✓ faiss.index")
+        self._download_index_from_hf(hf_hub_download, hf_repo, hf_token)
+        if not metadata:
+            return
 
         # SQLite metadata keeps ~0.9 GB of JSON out of memory and enables the denylist.
         metadata_url = os.environ.get("METADATA_DB_URL")
@@ -84,6 +96,13 @@ class VisualSearchEngine:
                 repo_type="dataset", token=hf_token, local_dir=self.data_dir,
             )
             print("  ✓ index_mapping.json (fallback)")
+
+    def _download_index_from_hf(self, hf_hub_download, hf_repo, hf_token):
+        self.index_file = hf_hub_download(
+            repo_id=hf_repo, filename="faiss.index",
+            repo_type="dataset", token=hf_token, local_dir=self.data_dir,
+        )
+        print("  ✓ faiss.index")
 
     @staticmethod
     def _download(url, path):
@@ -116,9 +135,34 @@ class VisualSearchEngine:
                 self.metadata_mapping = json.load(f)
             print(f"  ✓ JSON loaded ({len(self.metadata_mapping)} items)")
 
-    def load(self):
+    def load(self, shared=None):
+        """shared: an already-loaded engine whose metadata, denylist and filters are reused."""
         env = os.environ.get("ENV", "local")
 
+        self._load_model()
+
+        if env == "production":
+            self._download_from_hf(metadata=shared is None)
+
+        self._load_index()
+
+        if shared is None:
+            self._load_metadata()
+            self._build_denylist()
+            self._load_facets()
+        else:
+            assert shared.index.ntotal == self.index.ntotal, \
+                f"{self.name} index has {self.index.ntotal} vectors, {shared.name} has {shared.index.ntotal}"
+            self.db_conn, self.db_columns = shared.db_conn, shared.db_columns
+            self.metadata_mapping, self.denylist = shared.metadata_mapping, shared.denylist
+            self.period_mask, self.technique_mask = shared.period_mask, shared.technique_mask
+        self._compute_corpus_mean()
+        self._release_page_cache()
+
+        n_indexed = self.index.ntotal
+        print(f"Search Engine Ready: {self.name} ({n_indexed} images indexed)")
+
+    def _load_model(self):
         print("Loading CLIP model...")
         self.model = CLIPModel.from_pretrained(self.model_id).to(self.device).eval()
         self.processor = CLIPProcessor.from_pretrained(self.model_id)
@@ -139,10 +183,8 @@ class VisualSearchEngine:
         else:
             print(f"  ↷ int8 skipped (device={self.device})")
 
-        if env == "production":
-            self._download_from_hf()
-
-        print(f"Loading FAISS index...")
+    def _load_index(self):
+        print(f"Loading FAISS index ({self.name})...")
         # Prefer HNSW (fast ANN) over flat index (brute-force)
         chosen_index_file = (
             self.hnsw_file if os.path.exists(self.hnsw_file) else self.index_file
@@ -160,15 +202,34 @@ class VisualSearchEngine:
         else:
             print(f"  ✓ {index_label} index loaded ({self.index.ntotal:,} vectors)")
 
+    # ── Encoders: the only model-specific part of a search ─────────────────────
+    def encode_text(self, query_text):
+        """Text query → normalised (1, D) float32."""
+        inputs = self.processor(text=[query_text], return_tensors="pt").to(self.device)
+        with torch.no_grad():
+            outputs = self.model.get_text_features(**inputs)
+            if not isinstance(outputs, torch.Tensor):
+                text_features = outputs.pooler_output if hasattr(outputs, 'pooler_output') else outputs
+            else:
+                text_features = outputs
+        text_features = text_features / text_features.norm(p=2, dim=-1, keepdim=True)
+        return text_features.cpu().numpy().astype('float32')
 
-        self._load_metadata()
-        self._build_denylist()
-        self._load_facets()
-        self._compute_corpus_mean()
-        self._release_page_cache()
+    def encode_image(self, img):
+        """PIL image (RGB) → normalised (1, D) float32."""
+        inputs = self.processor(images=img, return_tensors="pt").to(self.device)
+        with torch.no_grad():
+            output = self.model.get_image_features(**inputs)
+        if not isinstance(output, torch.Tensor):
+            output = output.pooler_output if hasattr(output, "pooler_output") else output.last_hidden_state[:, 0]
+        feat = output / output.norm(p=2, dim=-1, keepdim=True)
+        return feat.cpu().numpy().astype("float32")
 
-        n_indexed = self.index.ntotal
-        print(f"Search Engine Ready. ({n_indexed} images indexed)")
+    def indexed_embedding(self, faiss_id):
+        """Stored vector of an already-indexed image → normalised (1, D) float32."""
+        vec = self.index.reconstruct(int(faiss_id)).reshape(1, -1).astype("float32")
+        norm = np.linalg.norm(vec, axis=1, keepdims=True)
+        return vec / np.where(norm == 0, 1e-9, norm)
 
     def _release_page_cache(self):
         """Drop downloaded files (index, model weights) from the Linux page cache
@@ -413,7 +474,7 @@ class VisualSearchEngine:
         # dup_threshold=0.91: calibrated against real data — catches same artwork in
         # different reproductions (sim ≈ 0.91-0.95) without merging merely "similar"
         # scenes (which sit at ≈ 0.84-0.88).
-        dup_threshold = 0.91
+        dup_threshold = self.DUP_THRESHOLD
         n_sel = len(selected)
         # Sub-matrix: similarity among MMR-selected items (S × S)
         sim_sel = inter_sim[np.ix_(selected, selected)]  # (S, S)
@@ -472,7 +533,7 @@ class VisualSearchEngine:
         return deduped_ids, cluster_sizes, cluster_members
 
     def _deduplicate_and_voronoi(self, selected_ids, all_candidate_ids, score_by_id,
-                                  dup_threshold=0.91):
+                                  dup_threshold=None):
         """
         Two-pass clustering that fixes near-duplicates appearing in the displayed pool.
 
@@ -500,6 +561,8 @@ class VisualSearchEngine:
         n_sel = len(selected_ids)
         if n_sel == 0:
             return [], {}, {}
+        if dup_threshold is None:
+            dup_threshold = self.DUP_THRESHOLD
 
         # ── Batch-reconstruct & normalise all embeddings (one shot) ──────────────
         all_vecs = np.vstack([
@@ -575,7 +638,7 @@ class VisualSearchEngine:
     def _cap_cluster_sizes(
         self, deduped_ids, all_vecs, id_to_local,
         cluster_sizes, cluster_members, score_by_id,
-        max_size=15, very_high_threshold=0.97
+        max_size=15, very_high_threshold=None
     ):
         """
         Ensure no Voronoi cluster has more than `max_size` members by
@@ -605,6 +668,8 @@ class VisualSearchEngine:
             (deduped_ids, cluster_sizes, cluster_members) with all clusters
             satisfying len(members) ≤ max_size (or all members are true copies).
         """
+        if very_high_threshold is None:
+            very_high_threshold = self.COPY_THRESHOLD
         result_ids    = list(deduped_ids)
         result_sizes  = dict(cluster_sizes)
         result_members = {sid: list(ms) for sid, ms in cluster_members.items()}
@@ -726,7 +791,7 @@ class VisualSearchEngine:
         Returns:
             dict with keys: results (list), total (int), has_more (bool)
         """
-        if not self.model:
+        if self.index is None:
             self.load()
 
         # --- Cache key ---
@@ -747,15 +812,7 @@ class VisualSearchEngine:
         if pool is None:
             # ── 1. Encode text ────────────────────────────────────────────────────
             if query_text.strip():
-                inputs = self.processor(text=[query_text], return_tensors="pt").to(self.device)
-                with torch.no_grad():
-                    outputs = self.model.get_text_features(**inputs)
-                    if not isinstance(outputs, torch.Tensor):
-                        text_features = outputs.pooler_output if hasattr(outputs, 'pooler_output') else outputs
-                    else:
-                        text_features = outputs
-                text_features = text_features / text_features.norm(p=2, dim=-1, keepdim=True)
-                text_np = text_features.cpu().numpy().astype('float32')  # (1, D)
+                text_np = self.encode_text(query_text)  # (1, D)
             else:
                 text_np = None
 
@@ -815,7 +872,7 @@ class VisualSearchEngine:
                 stacked = np.concatenate(all_query_vecs, axis=0)
                 mean_vec = stacked.mean(axis=0, keepdims=True)
                 if self.corpus_mean is not None:
-                    mean_vec = mean_vec - 0.4 * self.corpus_mean[np.newaxis, :]
+                    mean_vec = mean_vec - self.PURIFY * self.corpus_mean[np.newaxis, :]
                 norm = np.linalg.norm(mean_vec, axis=1, keepdims=True)
                 text_embedding = (mean_vec / np.where(norm == 0, 1e-9, norm)).astype('float32')
 
@@ -879,7 +936,7 @@ class VisualSearchEngine:
             if negative_embeddings and text_embedding is not None and all_query_vecs:
                 pos_mean = np.concatenate(all_query_vecs, axis=0).mean(axis=0).astype('float32')  # (D,)
                 if negative_mode == "directed":
-                    alpha = 0.35
+                    alpha = self.NEG_ALPHA
                     for neg_emb in negative_embeddings:
                         neg_dev = neg_emb[0] - pos_mean
                         text_embedding[0] -= alpha * neg_dev
@@ -916,7 +973,7 @@ class VisualSearchEngine:
 
             # ── Penalty mode: penalise candidates similar to negatives (post-FAISS) ──
             if negative_embeddings and negative_mode == "penalty" and valid_ids:
-                beta = 0.4
+                beta = self.NEG_BETA
                 pen_ids = list(score_by_id.keys())
                 if pen_ids:
                     pen_vecs = np.vstack(
@@ -982,3 +1039,62 @@ class VisualSearchEngine:
             if fid in meta_by_id:
                 result.append(dict(meta_by_id[fid]))
         return result
+
+
+class MistralSearchEngine(VisualSearchEngine):
+    """Same search, with Mistral Multimodal Embed (understands French and English).
+
+    Text tower in bfloat16 (1.6 GB, ~0.2 s per query on CPU), image tower in float32:
+    in bfloat16 it is ~8x slower on CPU. The checkpoint is stored in bfloat16, so casting
+    the image tower up to float32 is exact. The model code comes from the pinned revision
+    (reviewed), never from the latest commit of the repository.
+    """
+    name = "mistral"
+    MODEL_ID = "mistralai/Mistral-Multimodal-Embed-1B"
+    REVISION = "38fe0971eb3944a1273f429338a9cf704f223bff"
+    # Calibrated 2026-12-02 on the full index (3 000 random works, nearest-neighbour similarity):
+    # CLIP's 0.91 sits at the 24th percentile, which is 0.888 for Mistral; 0.97 stays 0.971.
+    # Text-query score spread (top 200: 0.088 vs 0.065) and between-results similarity spread
+    # (0.080 vs 0.061) grow in the same ratio, so the diversity setting keeps its meaning;
+    # the corpus mean is as strong (0.72 vs 0.77), so PURIFY and the negatives stay as they are.
+    DUP_THRESHOLD = 0.89
+    COPY_THRESHOLD = 0.97
+
+    def __init__(self, data_dir="data"):
+        super().__init__(data_dir=data_dir, model_id=self.MODEL_ID)
+        self.index_filename = os.environ.get("MISTRAL_INDEX_FILE", "faiss_mistral_hnsw.index")
+        self.index_file = self.hnsw_file = os.path.join(data_dir, self.index_filename)
+        self.tokenizer = None
+
+    def _download_index_from_hf(self, hf_hub_download, hf_repo, hf_token):
+        self.index_file = self.hnsw_file = hf_hub_download(
+            repo_id=os.environ.get("MISTRAL_INDEX_REPO", hf_repo), filename=self.index_filename,
+            repo_type="dataset", token=hf_token, local_dir=self.data_dir,
+        )
+        print(f"  ✓ {self.index_filename}")
+
+    def _load_model(self):
+        from transformers import AutoImageProcessor, AutoModel, AutoTokenizer
+        print("Loading Mistral Multimodal Embed...")
+        kw = dict(revision=self.REVISION, trust_remote_code=True)
+        self.model = AutoModel.from_pretrained(self.MODEL_ID, dtype=torch.bfloat16, **kw).eval()
+        self.model.temporal_encoder = None   # video only, never used here
+        if self.device == "cpu":
+            self.model.vision_model.float()
+        self.model.to(self.device)
+        self.tokenizer = AutoTokenizer.from_pretrained(self.MODEL_ID, **kw)
+        self.processor = AutoImageProcessor.from_pretrained(self.MODEL_ID, **kw)   # 448 px, keep ratio
+        print(f"  ✓ Mistral loaded (text bfloat16, images {'float32' if self.device == 'cpu' else 'bfloat16'})")
+
+    def encode_text(self, query_text):
+        t = self.tokenizer([query_text], padding=True, return_tensors="pt")
+        with torch.inference_mode():
+            v = self.model.get_text_features(t.input_ids.to(self.device), t.attention_mask.to(self.device))
+        return v.float().cpu().numpy().astype("float32")   # already normalised
+
+    def encode_image(self, img):
+        dtype = next(self.model.vision_model.parameters()).dtype
+        px = [p.to(self.device, dtype) for p in self.processor([img])["pixel_values"]]
+        with torch.inference_mode():
+            v = self.model.get_image_features(px)
+        return v.float().cpu().numpy().astype("float32")

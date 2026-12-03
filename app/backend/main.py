@@ -15,7 +15,7 @@ import torch
 from PIL import Image
 
 from app.backend import accounts, db, zip_export
-from app.backend.search_engine import VisualSearchEngine
+from app.backend.search_engine import MistralSearchEngine, VisualSearchEngine
 
 ENV = os.environ.get("ENV", "local")
 HF_SOURCE_DATASET = os.environ.get("HF_SOURCE_DATASET", "Mitsua/art-museums-pd-440k")
@@ -26,13 +26,12 @@ async def lifespan(app: FastAPI):
     db.init()
     if not accounts.enabled():
         print("[startup] accounts disabled: set AUTH_SECRET and PUBLIC_BASE_URL")
-    print("[startup] Loading search engine...")
+    print(f"[startup] Loading search engines: {', '.join(engines)} (default {DEFAULT_MODEL})...")
     t0 = time.time()
     try:
-        search_engine.load()
+        load_engines()
         print(f"[startup] Ready in {time.time() - t0:.1f}s")
     except Exception as e:
-        search_engine.load_error = str(e)
         print(f"[startup] ERROR: {e}")
     yield
     # Nothing to tear down
@@ -51,24 +50,51 @@ app.add_middleware(
     expose_headers=["X-Missing"],
 )
 
-# Search Engine Instance
-search_engine = VisualSearchEngine()
+# Search engines, one per image model: GLANE_MODELS="clip,mistral" runs both side by side.
+# The first one listed loads the metadata (shared with the others) and is the fallback.
+ENGINE_CLASSES = {"clip": VisualSearchEngine, "mistral": MistralSearchEngine}
+MODELS = [m.strip() for m in os.environ.get("GLANE_MODELS", "clip").split(",") if m.strip() in ENGINE_CLASSES] or ["clip"]
+engines = {m: ENGINE_CLASSES[m]() for m in MODELS}
+search_engine = engines[MODELS[0]]   # metadata, denylist, filters, /cluster-members
+DEFAULT_MODEL = os.environ.get("DEFAULT_MODEL", MODELS[0])
+if DEFAULT_MODEL not in engines:
+    DEFAULT_MODEL = MODELS[0]
 _load_lock = __import__("threading").Lock()
 app.include_router(accounts.router)
 
+
+def load_engines():
+    """Load the first engine, then the others. A model that fails to load is only
+    unavailable (its searches fall back to the default); the first one must load."""
+    for name, engine in engines.items():
+        if engine.index is not None:
+            continue
+        try:
+            engine.load(shared=None if engine is search_engine else search_engine)
+        except Exception as e:
+            engine.load_error = str(e)
+            print(f"ERROR loading search engine {name}: {e}")
+            if engine is search_engine:
+                raise
+
+
 def ensure_loaded():
-    """Load the search engine lazily on first request."""
+    """Load the search engines lazily on first request."""
     if search_engine.index is not None:
         return
     with _load_lock:
         if search_engine.index is not None:
             return
-        try:
-            search_engine.load()
-        except Exception as e:
-            search_engine.load_error = str(e)
-            print(f"ERROR loading search engine: {e}")
-            raise
+        load_engines()
+
+
+def engine_for(model: Optional[str]) -> VisualSearchEngine:
+    """Requested model if it is loaded, else the default one, else the first one."""
+    for name in (model, DEFAULT_MODEL):
+        engine = engines.get(name or "")
+        if engine is not None and engine.index is not None:
+            return engine
+    return search_engine
 
 
 IMAGE_BASE_URL = os.environ.get("IMAGE_BASE_URL", "").rstrip("/")
@@ -90,28 +116,21 @@ def add_image_urls(item: dict) -> None:
     item["original_url"] = original
 
 
-def _encode_b64_image(b64: str) -> np.ndarray:
-    """CLIP-encode an uploaded image → normalised (1, D) float32."""
+def _encode_b64_image(engine: VisualSearchEngine, b64: str) -> np.ndarray:
+    """Encode an uploaded image with the engine's model → normalised (1, D) float32."""
     img = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
-    inputs = search_engine.processor(images=img, return_tensors="pt").to(search_engine.device)
-    with torch.no_grad():
-        output = search_engine.model.get_image_features(**inputs)
-    if not isinstance(output, torch.Tensor):
-        output = output.pooler_output if hasattr(output, "pooler_output") else output.last_hidden_state[:, 0]
-    feat = output / output.norm(p=2, dim=-1, keepdim=True)
-    return feat.cpu().numpy().astype("float32")
+    return engine.encode_image(img)
 
 
-def _indexed_embedding(faiss_id: int) -> np.ndarray:
+def _indexed_embedding(engine: VisualSearchEngine, faiss_id: int) -> np.ndarray:
     """Stored vector of an already-indexed image → normalised (1, D) float32.
     Avoids re-downloading the image, which the browser often can't (no CORS)."""
-    vec = search_engine.index.reconstruct(int(faiss_id)).reshape(1, -1).astype("float32")
-    norm = np.linalg.norm(vec, axis=1, keepdims=True)
-    return vec / np.where(norm == 0, 1e-9, norm)
+    return engine.indexed_embedding(faiss_id)
 
 
 # API Models
 class SearchRequest(BaseModel):
+    model: Optional[str] = None  # "clip" | "mistral"; default model when absent or not loaded
     query: str = ""          # may be empty when searching by image only
     page_size: Optional[int] = 20   # results per page
     offset: Optional[int] = 0       # pagination offset within pre-ranked pool
@@ -141,6 +160,9 @@ def health_check():
         "env": ENV,
         "indexed": n,
         "load_error": search_engine.load_error,
+        "models": {name: {"indexed": e.index.ntotal if e.index is not None else 0, "load_error": e.load_error}
+                   for name, e in engines.items()},
+        "default_model": DEFAULT_MODEL,
         "memory_mb": _memory_breakdown(),
     }
 
@@ -166,11 +188,12 @@ def search(req: SearchRequest):
     try:
         ensure_loaded()  # no-op if already loaded at startup
         t0 = time.time()
+        engine = engine_for(req.model)
 
         b64_list = req.reference_images or ([req.reference_image] if req.reference_image else [])
         individual_image_embeddings = (
-            [_encode_b64_image(b) for b in b64_list]
-            + [_indexed_embedding(i) for i in (req.reference_ids or [])]
+            [_encode_b64_image(engine, b) for b in b64_list]
+            + [_indexed_embedding(engine, i) for i in (req.reference_ids or [])]
         )
         image_embedding = None   # averaged, used for the server-side cache key
         if individual_image_embeddings:
@@ -179,12 +202,12 @@ def search(req: SearchRequest):
             image_embedding = (avg / np.where(norm == 0, 1e-9, norm)).astype("float32")
 
         negative_embeddings = (
-            [_encode_b64_image(b) for b in (req.negative_images or [])]
-            + [_indexed_embedding(i) for i in (req.negative_ids or [])]
+            [_encode_b64_image(engine, b) for b in (req.negative_images or [])]
+            + [_indexed_embedding(engine, i) for i in (req.negative_ids or [])]
         )
 
         n_imgs = len(individual_image_embeddings)
-        data = search_engine.search(
+        data = engine.search(
             req.query,
             pool_size=req.pool_size,
             page_size=req.page_size,
@@ -203,9 +226,10 @@ def search(req: SearchRequest):
         mode = f"text+{n_imgs}img" if n_imgs else "text"
         if req.periods or req.techniques:
             mode += f" filters={'+'.join((req.periods or []) + (req.techniques or []))}"
-        print(f"[search/{mode}] '{req.query}' offset={req.offset} → {len(data['results'])} results in {elapsed:.3f}s")
+        print(f"[search/{engine.name}/{mode}] '{req.query}' offset={req.offset} → {len(data['results'])} results in {elapsed:.3f}s")
         for item in data["results"]:
             add_image_urls(item)
+        data["model"] = engine.name   # the model that actually answered
         return data
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
