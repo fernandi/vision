@@ -1176,9 +1176,11 @@ class MistralSearchEngine(VisualSearchEngine):
 
     def _download_index_from_hf(self, hf_hub_download, hf_repo, hf_token):
         # The Mistral index may sit in another account's repo, read with its own token.
+        # No local_dir: the file lives in the HF cache (HF_HOME, a Railway volume), so it
+        # survives restarts and loads with HF_HUB_OFFLINE=1 when the Hub is unreachable.
         self.index_file = self.hnsw_file = hf_hub_download(
             repo_id=os.environ.get("MISTRAL_INDEX_REPO", hf_repo), filename=self.index_filename,
-            repo_type="dataset", token=os.environ.get("MISTRAL_HF_TOKEN", hf_token), local_dir=self.data_dir,
+            repo_type="dataset", token=os.environ.get("MISTRAL_HF_TOKEN", hf_token),
         )
         print(f"  ✓ {self.index_filename}")
 
