@@ -153,6 +153,7 @@ class SearchRequest(BaseModel):
     negative_ids: Optional[List[int]] = None     # indexed images used as negatives (faiss ids)
     periods: Optional[List[str]] = None          # filters, see app/backend/facets.py
     techniques: Optional[List[str]] = None
+    tuning: Optional[dict] = None    # developer panel overrides (/dev), clamped server-side
 
 # Routes
 @app.get("/health")
@@ -171,6 +172,7 @@ def health_check():
                    for name, e in engines.items()},
         "default_model": DEFAULT_MODEL,
         "clip_remote": CLIP_REMOTE_URL or None,
+        "tuning_base": engine_for(DEFAULT_MODEL).tuning_base(),   # developer panel notches
         "memory_mb": _memory_breakdown(),
     }
 
@@ -247,6 +249,7 @@ def search(req: SearchRequest):
             negative_mode=req.negative_mode or "directed",
             periods=req.periods,
             techniques=req.techniques,
+            tuning=req.tuning,
         )
         elapsed = time.time() - t0
         mode = f"text+{n_imgs}img" if n_imgs else "text"

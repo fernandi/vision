@@ -997,6 +997,8 @@ function buildRequest() {
     const f = currentFilters();
     if (f.periods.length) body.periods = f.periods;
     if (f.techniques.length) body.techniques = f.techniques;
+    const tuning = GlaneDev.tuning();   // developer panel (/dev), this browser only
+    if (tuning) body.tuning = tuning;
     return body;
 }
 
@@ -1087,8 +1089,8 @@ function showView(name) {
 // history: 'auto' adds an entry for a new search and updates the current one when
 // only settings or filters change; 'replace' and 'none' never add one.
 function runSearch(historyMode = 'auto') {
-    if (modelCommand(searchInput.value)) {
-        // Back to the current search (if any), now run with the other model.
+    if (modelCommand(searchInput.value) || GlaneDev.command(searchInput.value)) {
+        // Back to the current search (if any), now run with the other model or settings.
         searchInput.value = query.text;
         updateSettingsUI();
         if (view !== 'results') return;
@@ -1126,6 +1128,7 @@ async function loadPage(gen) {
         results.hasMore = Boolean(data.has_more);
         const list = data.results.map(toItem).filter(it => !hiddenIds.has(it.id) && !(view === 'weather' && weatherExcluded(it.title)));
         await fillGrid(mainGrid, list, gen, 'results', it => results.items.push(it));
+        if (firstPage && gen === renderGen) GlaneDev.report(data.debug, data.model, results.request);
         if (firstPage && gen === renderGen) Filets.setAmbient(list[0]);   // the interface takes the colours of the search
         if (gen !== renderGen) return;
         const filtered = results.request.periods || results.request.techniques;
@@ -1376,7 +1379,8 @@ async function loadRecos(c, gen) {
     setStatus(recosStatus, '');
 
     const s = currentSettings();
-    const signature = [currentModel(), s.combination_mode, ...refs.map(r => r.id)].join(',');
+    const tuning = GlaneDev.tuning();
+    const signature = [currentModel(), s.combination_mode, JSON.stringify(tuning), ...refs.map(r => r.id)].join(',');
     let list = recosCache.get(signature);
     if (!list) {
         recosGrid.skeleton(8);
@@ -1389,6 +1393,7 @@ async function loadRecos(c, gen) {
                 combination_mode: s.combination_mode,
                 reference_ids: refs.map(r => r.id),
                 image_weight: 0.5,
+                ...(tuning ? { tuning } : {}),
             });
             list = data.results.map(toItem);
             recosCache.set(signature, list);
@@ -2222,7 +2227,7 @@ const Landing = {
             const q = $('landing-search-input').value.trim();
             if (!q) return;
             $('landing-search-input').value = '';
-            if (modelCommand(q)) return;   // "/openai", "/mistral": hidden model switch
+            if (modelCommand(q) || GlaneDev.command(q)) return;   // "/openai", "/mistral", "/dev"
             searchInput.value = q;
             // The search opens the menu, where the bar now is, beside the images.
             MenuFold.touched = true;

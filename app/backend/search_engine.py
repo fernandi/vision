@@ -401,7 +401,8 @@ class VisualSearchEngine:
             return {i: dict(self.metadata_mapping[i])
                     for i in faiss_ids if 0 <= i < len(self.metadata_mapping)}
 
-    def _mmr_rerank(self, query_vec, candidate_ids, candidate_scores, k, diversity):
+    def _mmr_rerank(self, query_vec, candidate_ids, candidate_scores, k, diversity,
+                    dup_threshold=None, max_group=15):
         """
         Maximal Marginal Relevance re-ranking — fully vectorised.
 
@@ -474,7 +475,8 @@ class VisualSearchEngine:
         # dup_threshold=0.91: calibrated against real data — catches same artwork in
         # different reproductions (sim ≈ 0.91-0.95) without merging merely "similar"
         # scenes (which sit at ≈ 0.84-0.88).
-        dup_threshold = self.DUP_THRESHOLD
+        if dup_threshold is None:
+            dup_threshold = self.DUP_THRESHOLD
         n_sel = len(selected)
         # Sub-matrix: similarity among MMR-selected items (S × S)
         sim_sel = inter_sim[np.ix_(selected, selected)]  # (S, S)
@@ -510,30 +512,40 @@ class VisualSearchEngine:
                 seen_reps.add(rep)
                 deduped_local.append(selected[rep])  # index into candidate_ids
                 deduped_ids.append(selected_ids[rep])
+        if self.STRICT_GROUPS:
+            reps = self._greedy_reps(sim_sel, dup_threshold)
+            deduped_local = [selected[r] for r in reps]
+            deduped_ids = [selected_ids[r] for r in reps]
 
         # ── Pass 2 : Voronoi partition of ALL N candidates onto surviving reps ──
         ded_arr      = np.array(deduped_local)         # (D,)
         ded_sim      = inter_sim[ded_arr, :]           # (D, N)
         nearest_pos  = ded_sim.argmax(axis=0)          # (N,) index into deduped_ids
 
+        member_min = dup_threshold if self.STRICT_GROUPS else None
+        selected_set = set(selected_ids)
         cluster_sizes   = {}
         cluster_members = {sid: [] for sid in deduped_ids}
         for cand_idx, rep_pos in enumerate(nearest_pos.tolist()):
             sid  = deduped_ids[rep_pos]
             cfid = candidate_ids[cand_idx]
+            if (member_min is not None and cfid not in selected_set
+                    and ded_sim[rep_pos, cand_idx] < member_min):
+                continue   # extra candidate that only shares the subject: not a "similar"
             cluster_sizes[sid]   = cluster_sizes.get(sid, 0) + 1
             cluster_members[sid].append(cfid)
 
         # ── Cap cluster sizes (promotes overflow to new gallery cards) ────────────
         id_to_local = {fid: i for i, fid in enumerate(candidate_ids)}
         deduped_ids, cluster_sizes, cluster_members = self._cap_cluster_sizes(
-            deduped_ids, vecs, id_to_local, cluster_sizes, cluster_members, candidate_scores
+            deduped_ids, vecs, id_to_local, cluster_sizes, cluster_members, candidate_scores,
+            max_size=max_group
         )
 
         return deduped_ids, cluster_sizes, cluster_members
 
     def _deduplicate_and_voronoi(self, selected_ids, all_candidate_ids, score_by_id,
-                                  dup_threshold=None):
+                                  dup_threshold=None, max_group=15):
         """
         Two-pass clustering that fixes near-duplicates appearing in the displayed pool.
 
@@ -613,6 +625,8 @@ class VisualSearchEngine:
             if rep not in seen:
                 seen.add(rep)
                 deduped_ids.append(selected_ids[rep])
+        if self.STRICT_GROUPS:
+            deduped_ids = [selected_ids[r] for r in self._greedy_reps(sim_sel, dup_threshold)]
 
         # ── Pass 2: Voronoi partition of ALL candidates onto survivors ──────────
         ded_local   = [id_to_local[fid] for fid in deduped_ids]
@@ -620,20 +634,76 @@ class VisualSearchEngine:
         cross_sim   = ded_vecs @ all_vecs.T         # (D, M)
         nearest_pos = cross_sim.argmax(axis=0)      # (M,) index into deduped_ids
 
+        member_min = dup_threshold if self.STRICT_GROUPS else None
+        selected_set = set(selected_ids)
         cluster_sizes   = {}
         cluster_members = {sid: [] for sid in deduped_ids}
         for cand_idx, rep_pos in enumerate(nearest_pos.tolist()):
             sid  = deduped_ids[rep_pos]
             cfid = all_candidate_ids[cand_idx]
+            if (member_min is not None and cfid not in selected_set
+                    and cross_sim[rep_pos, cand_idx] < member_min):
+                continue   # extra candidate that only shares the subject: not a "similar"
             cluster_sizes[sid]   = cluster_sizes.get(sid, 0) + 1
             cluster_members[sid].append(cfid)
 
         # ── Cap cluster sizes (promotes overflow to new gallery cards) ────────────
         deduped_ids, cluster_sizes, cluster_members = self._cap_cluster_sizes(
-            deduped_ids, all_vecs, id_to_local, cluster_sizes, cluster_members, score_by_id
+            deduped_ids, all_vecs, id_to_local, cluster_sizes, cluster_members, score_by_id,
+            max_size=max_group
         )
 
         return deduped_ids, cluster_sizes, cluster_members
+
+    # False (CLIP, as in v0.2): pass 1 merges chains (Union-Find) and pass 2 attaches every
+    # extra (over-fetched, not displayed) candidate to its nearest card, however far.
+    # True: no chains, and an extra joins a card only above the duplicate threshold,
+    # so a card's "similar" strip holds near-copies, not mere neighbours.
+    STRICT_GROUPS = False
+
+    def _dup_threshold(self, by_image):
+        """Similarity above which two works count as "too close" to both show in the grid."""
+        return self.DUP_THRESHOLD
+
+    MAX_GROUP = 15    # works in one "similar" strip before the overflow becomes new cards
+    OVERFETCH = 3     # candidates fetched = pool_size × this
+
+    def tuning_base(self):
+        """The site's settings, shown as notches on the developer panel's sliders.
+        The variety comes from each search (the menu's "Variété"), so it is not here."""
+        return {"dup_text": self._dup_threshold(False), "dup_image": self._dup_threshold(True),
+                "max_group": self.MAX_GROUP, "overfetch": self.OVERFETCH}
+
+    # Developer panel (app/frontend/devpanel.js): overrides accepted per request, clamped.
+    TUNING_LIMITS = {
+        "dup_text": (0.80, 0.995), "dup_image": (0.80, 0.995),   # "too close" thresholds
+        "div_text": (0.0, 0.9), "div_image": (0.0, 0.9),         # MMR variety
+        "max_group": (1, 50),                                    # works in one "similar" strip
+        "overfetch": (1, 6),                                     # candidates = 200 × this
+    }
+
+    @classmethod
+    def _clean_tuning(cls, tuning):
+        out = {}
+        for key, (lo, hi) in cls.TUNING_LIMITS.items():
+            try:
+                v = float((tuning or {})[key])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if v == v:   # not NaN
+                out[key] = round(min(max(v, lo), hi), 3)
+        return out
+
+    @staticmethod
+    def _greedy_reps(sim_sel, threshold):
+        """Pass 1 without chains (used when STRICT_GROUPS): in display order, an item
+        joins an earlier card only if it is above the threshold with that card itself.
+        Union-Find would also merge A~B~C even when A and C differ (Greek vases at 0.91)."""
+        reps = []
+        for i in range(len(sim_sel)):
+            if not reps or sim_sel[i, reps].max() <= threshold:
+                reps.append(i)
+        return reps
 
     def _cap_cluster_sizes(
         self, deduped_ids, all_vecs, id_to_local,
@@ -762,7 +832,7 @@ class VisualSearchEngine:
                 image_embedding=None, image_weight=0.5,
                 combination_mode="purified", individual_image_embeddings=None,
                 negative_embeddings=None, negative_mode="directed",
-                periods=None, techniques=None):
+                periods=None, techniques=None, tuning=None):
         """
         Paginated search with MMR diversity.
 
@@ -788,11 +858,22 @@ class VisualSearchEngine:
                                          When provided, used instead of image_embedding.
             periods, techniques:         facet names (facets.PERIODS / TECHNIQUES) to keep;
                                          any of the periods AND any of the techniques.
+            tuning:                      developer panel overrides, see TUNING_LIMITS
+                                         (this request only, clamped).
         Returns:
-            dict with keys: results (list), total (int), has_more (bool)
+            dict with keys: results (list), total (int), has_more (bool), debug (dict)
         """
         if self.index is None:
             self.load()
+
+        # --- Grouping and variety for this search (developer panel may override) ---
+        by_image = image_embedding is not None or bool(individual_image_embeddings)
+        tuning = self._clean_tuning(tuning)
+        diversity = tuning.get("div_image" if by_image else "div_text", diversity)
+        dup_threshold = tuning.get("dup_image" if by_image else "dup_text",
+                                   self._dup_threshold(by_image))
+        max_group = int(tuning.get("max_group", self.MAX_GROUP))
+        overfetch = tuning.get("overfetch", self.OVERFETCH)
 
         # --- Cache key ---
         img_hash = None
@@ -806,7 +887,8 @@ class VisualSearchEngine:
         filtered = self._filter_params(period_bits, technique_bits)
         params = filtered[0] if filtered else None
         cache_key = (query_text.strip().lower(), round(diversity, 2), img_hash,
-                     combination_mode, neg_hash, negative_mode, period_bits, technique_bits)
+                     combination_mode, neg_hash, negative_mode, period_bits, technique_bits,
+                     tuple(sorted(tuning.items())))
         pool = self._pool_cache_get(cache_key)
 
         if pool is None:
@@ -954,7 +1036,7 @@ class VisualSearchEngine:
             if valid_ids is None:
                 # Widen the search when the denylist empties it (e.g. "postage stamp"
                 # would otherwise return a handful of results).
-                want = pool_size * 3
+                want = int(pool_size * overfetch)
                 fetch_k = min(want, self.index.ntotal)
                 while True:
                     distances, indices = self.index.search(text_embedding, fetch_k, params=params)
@@ -993,13 +1075,15 @@ class VisualSearchEngine:
 
             if diversity > 0.0 and len(valid_ids) > pool_size:
                 selected_ids, cluster_sizes, cluster_members = self._mmr_rerank(
-                    text_embedding[0], valid_ids, score_by_id, pool_size, diversity
+                    text_embedding[0], valid_ids, score_by_id, pool_size, diversity, dup_threshold,
+                    max_group
                 )
             else:
                 selected_ids = valid_ids[:pool_size]
                 if len(valid_ids) > pool_size:
                     selected_ids, cluster_sizes, cluster_members = \
-                        self._deduplicate_and_voronoi(selected_ids, valid_ids, score_by_id)
+                        self._deduplicate_and_voronoi(selected_ids, valid_ids, score_by_id,
+                                                      dup_threshold, max_group)
 
             # ── 6. Fetch metadata for the pool ───────────────────────────────────
             meta_by_id = self._lookup_metadata(selected_ids)
@@ -1022,10 +1106,21 @@ class VisualSearchEngine:
 
         # --- Slice the pool for this page ---
         page = pool[offset: offset + page_size]
+        groups = [len(it.get("cluster_member_ids", [])) - 1 for it in pool]
         return {
             "results": page,
             "total": len(pool),
             "has_more": (offset + page_size) < len(pool),
+            "debug": {   # read by the developer panel
+                "mode": "image" if by_image else "text",
+                "dup_threshold": round(dup_threshold, 3),
+                "diversity": round(float(diversity), 3),
+                "max_group": max_group,
+                "overfetch": overfetch,
+                "cards": len(pool),
+                "groups": sum(g > 0 for g in groups),
+                "hidden": sum(g for g in groups if g > 0),
+            },
         }
 
     def get_items_by_ids(self, faiss_ids):
@@ -1057,8 +1152,21 @@ class MistralSearchEngine(VisualSearchEngine):
     # Text-query score spread (top 200: 0.088 vs 0.065) and between-results similarity spread
     # (0.080 vs 0.061) grow in the same ratio, so the diversity setting keeps its meaning;
     # the corpus mean is as strong (0.72 vs 0.77), so PURIFY and the negatives stay as they are.
-    DUP_THRESHOLD = 0.89
+    # The duplicate threshold is NOT the percentile match (0.89). Checked by eye on 2026-12-04
+    # (pairs from 3 000 random works): Mistral scores by subject, so 0.89–0.93 pairs different
+    # works of the same kind (two figurines, two geisha prints) but also one object in two
+    # photographs (Christmas ornament, 0.926); the same object, print or book is above ~0.95.
+    # A word search hides more (a varied grid to explore), an image search fewer (precision).
+    # Both tunable on Railway without a code change.
+    DUP_THRESHOLD_TEXT = float(os.environ.get("MISTRAL_DUP_TEXT", "0.92"))
+    DUP_THRESHOLD = float(os.environ.get("MISTRAL_DUP_IMAGE", "0.95"))
     COPY_THRESHOLD = 0.97
+    # Without it, the "similar" strip filled up with works at 0.74–0.86 (Fabergé seal,
+    # 2026-12-04): Mistral's nearest card shares the subject, not the look.
+    STRICT_GROUPS = True
+
+    def _dup_threshold(self, by_image):
+        return self.DUP_THRESHOLD if by_image else self.DUP_THRESHOLD_TEXT
 
     def __init__(self, data_dir="data"):
         super().__init__(data_dir=data_dir, model_id=self.MODEL_ID)
@@ -1083,9 +1191,20 @@ class MistralSearchEngine(VisualSearchEngine):
         if self.device == "cpu":
             self.model.vision_model.float()
         self.model.to(self.device)
+        if self.device == "cpu":
+            self._copy_weights_to_ram()
         self.tokenizer = AutoTokenizer.from_pretrained(self.MODEL_ID, **kw)
         self.processor = AutoImageProcessor.from_pretrained(self.MODEL_ID, **kw)   # 448 px, keep ratio
         print(f"  ✓ Mistral loaded (text bfloat16, images {'float32' if self.device == 'cpu' else 'bfloat16'})")
+
+    def _copy_weights_to_ram(self):
+        """The checkpoint is already bfloat16, so the text weights are not converted on load:
+        they stay memory-mapped to the safetensors file. Once the page cache is released (or
+        reclaimed by the host), each search re-reads ~1 GB from disk: 5–25 s on Railway.
+        Copying them into ordinary memory makes every search as fast as a warm one."""
+        with torch.no_grad():
+            for t in list(self.model.parameters()) + list(self.model.buffers()):
+                t.data = t.data.clone()
 
     def encode_text(self, query_text):
         t = self.tokenizer([query_text], padding=True, return_tensors="pt")
