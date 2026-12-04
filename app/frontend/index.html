@@ -10,7 +10,7 @@
     <link rel="preload" href="fonts/JunicodeVF-Italic.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="fonts/FlorDeRuina-Semilla.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="fonts/GlaneRuina-Semilla-Small.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="style.css?v=37">
+    <link rel="stylesheet" href="style.css?v=40">
     <!-- Hide the page until Junicode has loaded (revealed by app.js); without JS nothing is hidden. -->
     <script>document.documentElement.classList.add('is-booting');</script>
 </head>
@@ -25,7 +25,7 @@
                 const c = JSON.parse(localStorage.getItem('glane.collections') || 'null');
                 if (!c || !c.list.length) document.body.classList.add('menu-folded');
                 const p = new URLSearchParams(location.search);
-                if (['q', 'ref', 'c', 'meteo', 'i'].some(k => p.has(k))) return;
+                if (['q', 'ref', 'c', 'meteo', 'about', 'i'].some(k => p.has(k))) return;
                 if (!c || !c.list.some(x => x.items && x.items.length)) document.body.classList.add('no-menu');
             } catch { /* private mode: the menu stays */ }
         })();
@@ -44,7 +44,7 @@
             <div id="search-box" class="search-box">
                 <div id="chips" class="chips"></div>
                 <span class="filet search-band" data-ambient data-line="0" aria-hidden="true"></span>
-                <input type="text" id="search-input" placeholder="Search for something" aria-label="Search" data-i18n-placeholder="search.placeholder" data-i18n-aria="search.aria">
+                <input type="text" id="search-input" placeholder="Search" aria-label="Search" data-i18n-placeholder="search.placeholder" data-i18n-aria="search.aria">
                 <div class="search-actions">
                     <label for="file-input" class="link-btn file-btn" title="Search with an image from your device" data-i18n-title="search.file.title" data-i18n="search.file">+ IMAGE</label>
                     <input type="file" id="file-input" accept="image/*" multiple hidden>
@@ -67,9 +67,9 @@
                 <div class="settings">
                     <div class="settings-label" data-i18n="settings.variety"></div>
                     <div class="segmented" role="radiogroup">
-                        <label><input type="radio" name="variety" value="0" checked><span data-i18n="settings.variety.close"></span></label>
-                        <label><input type="radio" name="variety" value="0.3"><span data-i18n="settings.variety.balanced"></span></label>
-                        <label><input type="radio" name="variety" value="0.6"><span data-i18n="settings.variety.varied"></span></label>
+                        <label><input type="radio" name="variety" value="close" checked><span data-i18n="settings.variety.close"></span></label>
+                        <label><input type="radio" name="variety" value="balanced"><span data-i18n="settings.variety.balanced"></span></label>
+                        <label><input type="radio" name="variety" value="varied"><span data-i18n="settings.variety.varied"></span></label>
                     </div>
                     <p id="variety-help" class="settings-help"></p>
 
@@ -198,6 +198,26 @@
             </form>
         </section>
 
+        <section id="about-header" class="weather-header about-header" hidden>
+            <div class="weather-top">
+                <span class="sb-label" data-i18n="about.kicker">ABOUT</span>
+                <div class="view-actions">
+                    <button type="button" id="about-close" class="link-btn" data-i18n="about.close">CLOSE</button>
+                </div>
+            </div>
+            <p class="weather-sentence about-lead" data-i18n-html="about.lead"></p>
+            <ul class="about-credits">
+                <li><span class="about-role" data-i18n="about.madeBy">Made by</span>
+                    <a href="https://heretique.fr/" target="_blank" rel="noopener">Hérétique</a></li>
+                <li><span class="about-role" data-i18n="about.poweredBy">Powered by</span>
+                    <a href="https://mistral.ai/news/mistral-multimodal-embed/" target="_blank" rel="noopener">Clipstral</a>
+                    <span data-i18n="about.byMistral">by Mistral</span></li>
+                <li><span class="about-role" data-i18n="about.dev">Development and UX design</span>
+                    <a href="https://melanrouillon.fr" target="_blank" rel="noopener">Mélan Rouillon</a></li>
+            </ul>
+            <p class="weather-meta" data-i18n="about.gleaners">To glean: to gather bits and pieces, here and there…</p>
+        </section>
+
         <div id="shared-header" class="view-header" hidden>
             <div class="shared-title">
                 <span class="sb-label" data-i18n="shared.kicker">SHARED COLLECTION</span>
@@ -254,6 +274,12 @@
         <div id="sentinel" class="sentinel"></div>
     </main>
 
+    <!-- About: always at the bottom right (the full-page image covers it). -->
+    <button type="button" id="about-btn" class="about-btn" aria-label="About Glane" data-i18n-aria="about.button.aria" aria-controls="about-header">
+        <svg class="about-btn-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></svg>
+        <span data-i18n="about.button">ABOUT</span>
+    </button>
+
     <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Artwork" data-i18n-aria="lb.aria" hidden>
         <div id="lb-similar" class="lb-similar" hidden>
             <span id="lb-similar-label" class="lb-similar-label"></span>
@@ -300,10 +326,11 @@
     </div>
 
     <script src="filets.js?v=35"></script>
-    <script src="i18n.js?v=35"></script>
-    <script src="devpanel.js?v=5"></script>
-    <script src="app.js?v=38"></script>
-    <script src="weather.js?v=35"></script>
+    <script src="i18n.js?v=39"></script>
+    <script src="devpanel.js?v=6"></script>
+    <script src="app.js?v=42"></script>
+    <script src="about.js?v=2"></script>
+    <script src="weather.js?v=37"></script>
 </body>
 
 </html>

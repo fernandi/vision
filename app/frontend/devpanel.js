@@ -10,7 +10,7 @@
 const GlaneDev = (() => {
     const KEY = 'glane.dev';
     // Suggested values ("Revenir aux valeurs proposées"), not the site's: those come from the server.
-    const DEFAULTS = { dup_text: 0.92, dup_image: 0.95, div_text: 0.3, div_image: 0.15, max_group: 15, overfetch: 3 };
+    const DEFAULTS = { dup_text: 0.92, dup_image: 0.95, div_text: 0.15, div_image: 0.05, max_group: 15, overfetch: 3 };
 
     const SETTINGS = [
         {
@@ -84,8 +84,9 @@ const GlaneDev = (() => {
     // The site's own settings: thresholds, group size and depth from the server (/health),
     // variety from the menu's "Variété" setting, which every search sends.
     let serverBase = { dup_text: 0.92, dup_image: 0.95, max_group: 15, overfetch: 3 };
-    const menuVariety = () => Number(document.querySelector('input[name="variety"]:checked')?.value || 0);
-    const baseOf = key => (key.startsWith('div_') ? menuVariety() : serverBase[key]);
+    // Variety: what the menu's choice gives for this kind of search (app.js, VARIETY).
+    const menuVariety = kind => (typeof varietyFor === 'function' ? varietyFor(kind) : 0);
+    const baseOf = key => (key.startsWith('div_') ? menuVariety(key === 'div_image' ? 'image' : 'text') : serverBase[key]);
 
     const num = (s, v) => s.integer ? String(Math.round(v))
         : Number(v).toFixed(s.step < 0.01 ? 3 : 2).replace('.', ',');

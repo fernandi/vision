@@ -1326,12 +1326,12 @@ body.is-fetching .fetch-filet { opacity: 1; animation: fetchRun 1.6s cubic-bezie
    45°, the other three are rounded like the menu's search box (--radius).
    --pill-bg is the fill. */
 :root { --bevel: 6px; }
-.suggestion, .landing-weather, .pill-btn, .card-similar, .landing-search, .filter-chips span, .segmented, .segmented span, .card-split, .card-actions > .card-btn, .lb-action {
+.suggestion, .landing-weather, .about-btn, .pill-btn, .card-similar, .landing-search, .filter-chips span, .segmented, .segmented span, .card-split, .card-actions > .card-btn, .lb-action {
     border-radius: var(--radius) !important;
     clip-path: polygon(0 0, calc(100% - var(--bevel)) 0, 100% var(--bevel), 100% 100%, 0 100%);
     border: 0 !important;
 }
-.suggestion, .landing-weather, .pill-btn, .card-similar, .landing-search, .filter-chips span, .segmented, .lb-action {
+.suggestion, .landing-weather, .about-btn, .pill-btn, .card-similar, .landing-search, .filter-chips span, .segmented, .lb-action {
     background: var(--pill-bg, var(--panel)) !important;
     transition: background var(--t-fast) ease, color var(--t-fast) ease;
 }
@@ -1568,7 +1568,7 @@ html.motion-off body.is-fetching .fetch-filet { animation: none; transform: none
 
 /* Landing on a computer: the first shelf is left empty (app.js sets --shelf,
    its height): the title on its left, the text on its right, in ink on the
-   page. Weather at the bottom right; the search bar a third of the way down
+   page. Weather at the bottom left (About is at the bottom right); the search bar a third of the way down
    the shelves, with room for its prompts below. No element twice: menu open,
    the landing keeps its title and the menu its search bar (the menu's logo
    and the landing's bar go); menu folded, the star at the top left stands
@@ -1581,7 +1581,7 @@ html.motion-off body.is-fetching .fetch-filet { animation: none; transform: none
     }
     .landing .wordmark { font-size: min(clamp(3.4rem, min(8.4vw, 15vh), 8.6rem), calc(var(--shelf, 0px) * 0.6)); }
     .landing-tagline { max-width: 34rem; }
-    .landing-weather { position: absolute; z-index: 3; right: clamp(1rem, 2.4vw, 2rem); bottom: clamp(1rem, 2.4vw, 2rem); }
+    .landing-weather { position: absolute; z-index: 3; left: clamp(1rem, 2.4vw, 2rem); bottom: clamp(1rem, 2.4vw, 2rem); }   /* bottom right: About */
     .landing-foot { top: calc(var(--shelf, 0px) + (100% - var(--shelf, 0px)) * 0.3); }
     body:not(.menu-folded) .landing-search { display: none; }
     body.menu-folded .landing .wordmark .wm-star { visibility: hidden; }
@@ -1699,3 +1699,31 @@ body:not(.no-menu) .landing-menu { display: none !important; }
 @media (max-width: 860px) {
     body.no-menu .landing-menu { position: fixed; z-index: 120; top: 17.3px; right: 9px; margin: 0; }
 }
+
+/* About page: the weather page's layout, with credits instead of a forecast. */
+.about-lead { max-width: 30ch; }
+.about-credits { list-style: none; margin-top: 1.4rem; display: flex; flex-direction: column; gap: 0.35rem;
+    font-size: clamp(1.05rem, 1.4vw, 1.25rem); animation: slideUp 600ms var(--ease-out) both 120ms; }
+.about-role { color: var(--muted); font-style: italic; }
+.about-credits a { color: inherit; text-decoration: underline; text-underline-offset: 0.18em; text-decoration-thickness: 1px; }
+.about-credits a:hover { opacity: 0.6; }
+.about-header .weather-meta { margin-top: 1.4rem; }
+
+/* About button: always at the bottom right, the Weather button's look. Under the
+   phone menu (z-index 100) and the full-page image (500). */
+.about-btn {
+    --ph: 2.3rem; --pill-bg: var(--panel);
+    position: fixed; z-index: 90;
+    /* the landing's corner: its inset (--gap) plus its padding, so it lines up with Weather */
+    right: calc(var(--gap) + clamp(1rem, 2.4vw, 2rem)); bottom: calc(var(--gap) + clamp(1rem, 2.4vw, 2rem) + env(safe-area-inset-bottom, 0px));
+    height: var(--ph); padding: 0 0.95rem 0 0.8rem;
+    display: inline-flex; align-items: center; gap: 0.45rem;
+    font-family: var(--font-label); font-synthesis: none; font-size: 0.86rem; font-weight: 600; letter-spacing: 0.07em;
+    text-box: trim-both ex alphabetic;
+    animation: fadeIn 600ms ease 400ms both;
+}
+.about-btn:hover, .about-btn[aria-expanded="true"] { --pill-bg: var(--ink); color: #fff; }
+.about-btn:active { transform: scale(0.95); }
+.about-btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.about-btn-icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+@media (min-width: 980px) { html.dev-open .about-btn { right: calc(var(--dev-w) + var(--gap) + clamp(1rem, 2.4vw, 2rem)); } }

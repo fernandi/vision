@@ -213,7 +213,7 @@ function createdFromId(id) {
 const query = { text: '', refs: [], negs: [] };   // refs/negs: { key, src, id?, b64? }
 const hiddenIds = new Set(store.get('glane.hidden', []));
 
-let view = 'empty';            // 'empty' | 'results' | 'collection' | 'shared' | 'weather'
+let view = 'empty';            // 'empty' | 'results' | 'collection' | 'shared' | 'weather' | 'about'
 let viewingId = null;          // collection shown in the main area
 let renderGen = 0;             // bumps on every view change; stale async work checks it
 const results = { request: null, offset: 0, hasMore: false, items: [], loadingGen: null };
@@ -937,9 +937,21 @@ function currentFilters() {
     return { periods: checkedValues('period'), techniques: checkedValues('technique') };
 }
 
+// The menu's "Variety": one value for searches by words, another for searches from an
+// image (any image in the bar), which stay closer to it. Tuned with the /dev panel.
+const VARIETY = {
+    close: { text: 0.15, image: 0.05 },   // default
+    balanced: { text: 0.3, image: 0.3 },
+    varied: { text: 0.6, image: 0.6 },
+};
+function varietyFor(kind = query.refs.length ? 'image' : 'text') {
+    const level = document.querySelector('input[name="variety"]:checked')?.value;
+    return (VARIETY[level] || VARIETY.close)[kind];
+}
+
 function currentSettings() {
     return {
-        diversity: Number(document.querySelector('input[name="variety"]:checked').value),
+        diversity: varietyFor(),
         combination_mode: document.querySelector('input[name="combination-mode"]:checked').value,
         negative_mode: document.querySelector('input[name="negative-mode"]:checked').value,
     };
@@ -1037,6 +1049,7 @@ window.addEventListener('popstate', e => {
 function showPage(s) {
     if (s.view === 'collection' && Collections.get(s.id)) { openCollection(s.id, false); return; }
     if (s.view === 'weather') { Weather.open('none'); return; }
+    if (s.view === 'about') { About.open('none'); return; }
     if (s.view === 'shared' && s.slug) { openShared(s.slug); return; }
     const params = new URLSearchParams(location.search);
     if (!params.has('q') && !params.has('ref')) {
@@ -1058,6 +1071,7 @@ function showPage(s) {
 function showView(name) {
     // Leaving the weather page puts back the search it covered.
     if (view === 'weather' && name !== 'weather' && typeof Weather !== 'undefined') Weather.leave();
+    if (view === 'about' && name !== 'about' && typeof About !== 'undefined') About.leave();
     view = name;
     renderGen++;
     mainGrid.reset();
@@ -1080,6 +1094,8 @@ function showView(name) {
     $('view-header').hidden = name !== 'collection';
     $('shared-header').hidden = name !== 'shared';
     $('weather-header').hidden = name !== 'weather';
+    $('about-header').hidden = name !== 'about';
+    $('about-btn').setAttribute('aria-expanded', String(name === 'about'));
     $('recos').hidden = true;
     if (name !== 'collection') viewingId = null;
     renderSidebarCollections();
@@ -1104,6 +1120,7 @@ function runSearch(historyMode = 'auto') {
         const same = view === 'results' && now.get('q') === next.get('q') && now.get('ref') === next.get('ref');
         historyMode = same ? 'replace' : 'push';
     }
+    MenuFold.reveal();   // a first search (bar, prompt, link) brings in the menu
     updateUrl(historyMode);   // before showView, which scrolls to the top: the entry keeps the scroll position
     closeMenu();
     showView('results');
@@ -1154,7 +1171,7 @@ const WEATHER_EXCLUDED = ['A Treatise on Landscape Painting and Effect'];
 const weatherExcluded = title => WEATHER_EXCLUDED.some(start => title.startsWith(start));
 
 function maybeLoadMore() {
-    if ((view !== 'results' && view !== 'weather') || !results.hasMore || results.loadingGen === renderGen) return;
+    if (!['results', 'weather', 'about'].includes(view) || !results.hasMore || results.loadingGen === renderGen) return;
     if ($('sentinel').getBoundingClientRect().top < window.innerHeight + 800) loadPage(renderGen);
 }
 
@@ -1199,7 +1216,7 @@ function updateUrl(historyMode) {
 async function restoreFromUrl() {
     const params = new URLSearchParams(location.search);
     if (params.get('c')) { openShared(params.get('c')); return; }
-    if (params.has('meteo')) return;   // weather.js opens it
+    if (params.has('meteo') || params.has('about')) return;   // weather.js / about.js open them
     Nav.replace({ view: 'empty' });
     if (params.get('i')) { openSharedImage(Number(params.get('i'))); return; }
     await searchFromUrl(params, 'replace');
@@ -1810,11 +1827,10 @@ $('settings-toggle').addEventListener('click', e => {
     $('settings-panel').classList.toggle('open', open);
 });
 // Each choice explains itself; the heading sums up what is active.
-const VARIETY_KEYS = { '0': 'close', '0.3': 'balanced', '0.6': 'varied' };
 const checkedValue = name => document.querySelector(`input[name="${name}"]:checked`).value;
 
 function updateSettingsUI() {
-    const variety = VARIETY_KEYS[checkedValue('variety')];
+    const variety = checkedValue('variety');
     const neg = checkedValue('negative-mode');
     // Combining only means something with at least two elements (words + image, or two images).
     const elements = (searchInput.value.trim() ? 1 : 0) + query.refs.length;
@@ -2239,7 +2255,7 @@ const Landing = {
         document.addEventListener('pointerdown', e => { if (!e.target.closest('.lcell.is-open')) this.closeSpines(); });
         document.addEventListener('keydown', e => { if (e.key === 'Escape') this.closeSpines(); });
         const params = new URLSearchParams(location.search);
-        if (params.has('q') || params.has('ref') || params.has('c') || params.has('meteo')) { this.finish(); return; }   // arriving on a search or a shared collection
+        if (params.has('q') || params.has('ref') || params.has('c') || params.has('meteo') || params.has('about')) { this.finish(); return; }   // arriving on a search or a shared collection
         try {
             this.data = await (await fetch('landing.json')).json();
         } catch (err) {
@@ -2569,6 +2585,8 @@ const MenuFold = {
         this.star.setAttribute('aria-label', this.star.dataset.tip);
     },
     auto() { if (!this.touched) this.set(!Collections.all().length); },
+    // The first search opens it, unless the visitor has already folded or unfolded it.
+    reveal() { if (!this.touched) { this.touched = true; this.set(false); } },
     // Open, the star sits where the logo's would: right after "Glane".
     place() {
         const brand = document.querySelector('.brand');
