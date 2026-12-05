@@ -10,7 +10,6 @@ import time
 import base64
 import io
 
-import httpx
 import numpy as np
 import torch
 from PIL import Image
@@ -62,13 +61,6 @@ if DEFAULT_MODEL not in engines:
     DEFAULT_MODEL = MODELS[0]
 _load_lock = __import__("threading").Lock()
 app.include_router(accounts.router)
-
-# OpenAI CLIP served by another Glane (the v0.2 site) instead of loading it here:
-# CLIP_REMOTE_URL="https://glane.heretique.fr" with GLANE_MODELS="mistral".
-# Both indexes number the works the same way (faiss_id), so ids sent and received match.
-CLIP_REMOTE_URL = os.environ.get("CLIP_REMOTE_URL", "").rstrip("/")
-REMOTE_TIMEOUT = 60   # s: an image upload on a busy server can take a while
-
 
 def load_engines():
     """Load the first engine, then the others. A model that fails to load is only
@@ -171,7 +163,6 @@ def health_check():
         "models": {name: {"indexed": e.index.ntotal if e.index is not None else 0, "load_error": e.load_error}
                    for name, e in engines.items()},
         "default_model": DEFAULT_MODEL,
-        "clip_remote": CLIP_REMOTE_URL or None,
         "tuning_base": engine_for(DEFAULT_MODEL).tuning_base(),   # developer panel notches
         "memory_mb": _memory_breakdown(),
     }
@@ -193,26 +184,8 @@ def _memory_breakdown():
         pass   # not Linux / no cgroup v2 (local development)
     return out
 
-def _remote_search(req: SearchRequest) -> dict:
-    """Forward the search to the remote CLIP Glane. Its results already carry image URLs."""
-    payload = req.model_dump(exclude={"model"}, exclude_none=True)
-    t0 = time.time()
-    try:
-        resp = httpx.post(f"{CLIP_REMOTE_URL}/search", json=payload, timeout=REMOTE_TIMEOUT)
-        resp.raise_for_status()
-        data = resp.json()
-    except Exception as e:
-        print(f"[search/clip-remote] ERROR: {e}")
-        raise HTTPException(status_code=502, detail="OpenAI CLIP search is unavailable")
-    print(f"[search/clip-remote] '{req.query}' offset={req.offset} → {len(data.get('results', []))} results in {time.time() - t0:.3f}s")
-    data["model"] = "clip"
-    return data
-
-
 @app.post("/search")
 def search(req: SearchRequest):
-    if req.model == "clip" and CLIP_REMOTE_URL and "clip" not in engines:
-        return _remote_search(req)
     try:
         ensure_loaded()  # no-op if already loaded at startup
         t0 = time.time()

@@ -423,9 +423,7 @@ const GlaneDev = (() => {
             if (!reportEl || !state.open) return;
             const gen = ++reportGen;
             if (!debug) {
-                reportEl.textContent = model === 'clip'
-                    ? 'Recherche OpenAI CLIP (relayée à la V2) : ces réglages ne s’y appliquent pas.'
-                    : 'Pas d’informations pour cette recherche.';
+                reportEl.textContent = 'Pas d’informations pour cette recherche.';
                 return;
             }
             if (!request || !request.tuning) { renderReport(debug, null, null); return; }

@@ -957,40 +957,12 @@ function currentSettings() {
     };
 }
 
-// Image model: Mistral Multimodal Embed (understands French) or OpenAI CLIP (English only).
-// Hidden switch, no button: type "/openai" or "/mistral" in a search bar, or open an address
-// with ?m=clip. The choice is remembered on this browser; the address carries it only when
-// it differs from the default, so shared links reopen with the same model.
-const MODELS = ['mistral', 'clip'];
-const DEFAULT_MODEL = 'mistral';
-let model = DEFAULT_MODEL;
-const currentModel = () => model;
-function setModel(m, remember = false) {
-    model = MODELS.includes(m) ? m : DEFAULT_MODEL;
-    if (remember) {
-        try {
-            if (model === DEFAULT_MODEL) localStorage.removeItem('glane.model');
-            else localStorage.setItem('glane.model', model);
-        } catch { /* private mode */ }
-    }
-}
-try { setModel(localStorage.getItem('glane.model')); } catch { /* private mode */ }
-
-// "/openai" (OpenAI CLIP) or "/mistral" typed as a search: switches the model instead of searching.
-// Returns true when the text was such a command.
-const MODEL_COMMANDS = { openai: 'clip', mistral: 'mistral' };
-function modelCommand(text) {
-    const m = /^\/(openai|mistral)$/i.exec(text.trim());
-    if (!m) return false;
-    setModel(MODEL_COMMANDS[m[1].toLowerCase()], true);
-    toast(model === 'clip' ? t('toast.model.clip') : t('toast.model', { name: 'Mistral' }));
-    return true;
-}
+// One image model, Mistral Multimodal Embed (the /openai switch to OpenAI CLIP is gone).
+try { localStorage.removeItem('glane.model'); } catch { /* private mode */ }
 
 function buildRequest() {
     const s = currentSettings();
     const body = {
-        model: currentModel(),
         query: query.text,
         page_size: PAGE_SIZE,
         diversity: s.diversity,
@@ -1105,8 +1077,8 @@ function showView(name) {
 // history: 'auto' adds an entry for a new search and updates the current one when
 // only settings or filters change; 'replace' and 'none' never add one.
 function runSearch(historyMode = 'auto') {
-    if (modelCommand(searchInput.value) || GlaneDev.command(searchInput.value)) {
-        // Back to the current search (if any), now run with the other model or settings.
+    if (GlaneDev.command(searchInput.value)) {
+        // Back to the current search (if any), now run with the panel's settings.
         searchInput.value = query.text;
         updateSettingsUI();
         if (view !== 'results') return;
@@ -1201,7 +1173,6 @@ function searchParams() {
     const f = currentFilters();
     if (f.periods.length) params.set('period', f.periods.join(','));
     if (f.techniques.length) params.set('technique', f.techniques.join(','));
-    if (currentModel() !== DEFAULT_MODEL) params.set('m', currentModel());   // a shared link opens with the same model
     return params;
 }
 
@@ -1228,7 +1199,6 @@ async function searchFromUrl(params, historyMode) {
     const ids = (params.get('ref') || '').split(',').filter(Boolean).map(Number)
         .filter(n => Number.isInteger(n) && n >= 0);
     setFilters((params.get('period') || '').split(','), (params.get('technique') || '').split(','));
-    if (params.has('m')) setModel(params.get('m'), true);
     if (!text && !ids.length) return;
     searchInput.value = text;
     query.refs = [];
@@ -1397,13 +1367,12 @@ async function loadRecos(c, gen) {
 
     const s = currentSettings();
     const tuning = GlaneDev.tuning();
-    const signature = [currentModel(), s.combination_mode, JSON.stringify(tuning), ...refs.map(r => r.id)].join(',');
+    const signature = [s.combination_mode, JSON.stringify(tuning), ...refs.map(r => r.id)].join(',');
     let list = recosCache.get(signature);
     if (!list) {
         recosGrid.skeleton(8);
         try {
             const data = await postJSON('/search', {
-                model: currentModel(),
                 query: '',
                 page_size: RECOS_SIZE,
                 diversity: 0.5,
@@ -2243,7 +2212,7 @@ const Landing = {
             const q = $('landing-search-input').value.trim();
             if (!q) return;
             $('landing-search-input').value = '';
-            if (modelCommand(q) || GlaneDev.command(q)) return;   // "/openai", "/mistral", "/dev"
+            if (GlaneDev.command(q)) return;   // "/dev"
             searchInput.value = q;
             // The search opens the menu, where the bar now is, beside the images.
             MenuFold.touched = true;
@@ -2321,9 +2290,9 @@ const Landing = {
             const b = el('button', 'suggestion', promptLabel(p.label));
             b.type = 'button';
             b.style.setProperty('--i', i);
-            // Mistral searches the label as shown (French); OpenAI CLIP only understands the English one.
+            // Mistral searches the label as shown, in the visitor's language.
             b.addEventListener('click', () => {
-                searchInput.value = currentModel() === 'clip' ? sentenceCase(p.label) : promptLabel(p.label);
+                searchInput.value = promptLabel(p.label);
                 runSearch();
             });
             if (window.matchMedia('(hover: hover)').matches) {

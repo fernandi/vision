@@ -1,9 +1,7 @@
 'use strict';
 // The interface speaks the visitor's language, French or English, from the browser's
 // language settings (the first of them Glane knows; English for any other language).
-// The default image model (Mistral Multimodal Embed) understands searches in both.
-// The site was English only while the only model was OpenAI CLIP (English only),
-// still reachable with the hidden "/openai" command.
+// The image model (Mistral Multimodal Embed) understands searches in both.
 
 const LANG = (() => {
     const prefs = navigator.languages?.length ? navigator.languages : [navigator.language || 'en'];
@@ -238,8 +236,6 @@ const STRINGS = {
         'toast.moved': 'Moved to “{name}”',
         'toast.target': 'New images now go into “{name}”',
         'toast.cover': 'Cover of “{name}” updated',
-        'toast.model': 'Searching with {name}',
-        'toast.model.clip': 'Searching with OpenAI CLIP: English searches only',
         'toast.deleted': '“{name}” deleted',
         'toast.noSearchImage': 'This image can’t be used for search',
         'toast.unreadable': 'This image could not be read',
@@ -503,8 +499,6 @@ const STRINGS = {
         'toast.moved': 'Déplacée vers « {name} »',
         'toast.target': 'Les nouvelles images vont dans « {name} »',
         'toast.cover': 'Couverture de « {name} » mise à jour',
-        'toast.model': 'Recherche avec {name}',
-        'toast.model.clip': 'Recherche avec OpenAI CLIP : à écrire en anglais',
         'toast.deleted': '« {name} » supprimée',
         'toast.noSearchImage': 'Cette image ne peut pas servir à la recherche',
         'toast.unreadable': 'Cette image n’a pas pu être lue',
