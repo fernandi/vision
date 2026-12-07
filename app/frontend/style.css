@@ -572,7 +572,8 @@ body.is-landing .main { padding-bottom: var(--gap); height: 100dvh; overflow: hi
 .landing-head, .landing-foot { position: relative; z-index: 3; pointer-events: none; }
 .landing-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1.5rem; }
 .landing-foot {
-    position: absolute; left: 50%; top: 52%; transform: translate(-50%, -50%);
+    position: absolute; left: 50%; top: 52%; transform: translate(-50%, calc(-50% - var(--kb-lift, 0px)));
+    transition: transform 220ms var(--ease-out);   /* --kb-lift: raised above the phone keyboard (keyboard.js) */
     width: min(46rem, calc(100% - 2 * clamp(1rem, 2.4vw, 2rem)));
     display: flex; flex-direction: column; align-items: center; gap: 1.1rem;
     text-align: center;
@@ -1557,7 +1558,7 @@ html.motion-off body.is-fetching .fetch-filet { animation: none; transform: none
     .landing .wordmark { width: 100%; font-size: calc((100vw - 3.4rem) / 2.8); }
     .landing-tagline { font-size: 1.02rem; }
     .landing-weather { position: absolute; z-index: 3; left: clamp(1rem, 2.4vw, 2rem); bottom: clamp(1rem, 2.4vw, 2rem); }
-    .landing-foot { top: calc(var(--shelf, 0px) + 1rem); transform: translateX(-50%); }   /* high: the prompts unfold below */
+    .landing-foot { top: calc(var(--shelf, 0px) + 1rem); transform: translate(-50%, calc(-1 * var(--kb-lift, 0px))); }   /* high: the prompts unfold below */
     body:not(.no-menu) .landing-search { display: none; }
     body:not(.no-menu) .landing .wordmark { display: none; }   /* the top bar's logo is enough */
     #landing-prompts { max-height: 45dvh; overflow-y: auto; }
