@@ -1727,3 +1727,11 @@ body:not(.no-menu) .landing-menu { display: none !important; }
 .about-btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .about-btn-icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 @media (min-width: 980px) { html.dev-open .about-btn { right: calc(var(--dev-w) + var(--gap) + clamp(1rem, 2.4vw, 2rem)); } }
+
+/* Touch screens: while typing, the keyboard pushes fixed elements up (iPhone),
+   so the About button would sit on the search field. Hide it until typing ends. */
+@media (pointer: coarse) {
+    html:has(input:not([type="checkbox"], [type="radio"], [type="range"]):focus, textarea:focus) .about-btn {
+        visibility: hidden; opacity: 0; pointer-events: none;
+    }
+}
